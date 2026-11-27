@@ -24,6 +24,43 @@ Tax                      $2.81
 TOTAL                   $37.99
 VISA **** 1009`;
 
+async function compressReceiptImage(file: File): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () =>
+      typeof reader.result === "string"
+        ? resolve(reader.result)
+        : reject(new Error("Failed to read image"));
+    reader.onerror = () => reject(new Error("Failed to read image"));
+    reader.readAsDataURL(file);
+  });
+
+  // Resize large photos to <=1600px JPEG so base64 stays well below Groq Vision's 4MB limit
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 1600;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const width = Math.max(1, Math.round(img.width * scale));
+      const height = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(dataUrl);
+        return;
+      }
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+      resolve(canvas.toDataURL("image/jpeg", 0.85));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 export function ReceiptScannerModal({
   open,
   onClose,
@@ -37,6 +74,7 @@ export function ReceiptScannerModal({
   const [selectedAccountId, setSelectedAccountId] = useState<string>(
     activeAccountId || accounts[0]?.id || ""
   );
+  const [editableAmount, setEditableAmount] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,15 +90,15 @@ export function ReceiptScannerModal({
     setFileName(file.name);
     setRawText("");
     setResult(null);
+    setEditableAmount("");
     setError(null);
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setImageBase64(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressReceiptImage(file);
+      setImageBase64(compressed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load image");
+    }
   }
 
   async function handleAnalyze(autoCreate = false) {
@@ -81,6 +119,9 @@ export function ReceiptScannerModal({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Scan failed");
       setResult(data.extraction);
+      setEditableAmount(
+        data.extraction.amount > 0 ? String(data.extraction.amount.toFixed(2)) : ""
+      );
       if (autoCreate && data.transaction) {
         await onSaved();
         onClose();
@@ -94,6 +135,11 @@ export function ReceiptScannerModal({
 
   async function handleSaveTransaction() {
     if (!result || !targetAccountId) return;
+    const parsedAmount = parseFloat(editableAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setError("Enter a valid price greater than 0 before posting.");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -102,7 +148,7 @@ export function ReceiptScannerModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           accountId: targetAccountId,
-          amount: result.amount > 0 ? result.amount : 1,
+          amount: parsedAmount,
           type: "EXPENSE",
           category: result.category,
           merchantName: result.merchantName,
@@ -244,10 +290,15 @@ export function ReceiptScannerModal({
                     <div className="font-medium text-slate-100">{result.merchantName}</div>
                   </div>
                   <div>
-                    <div className="text-slate-500">Total Amount</div>
-                    <div className="tabular-nums font-semibold text-rose-400">
-                      ${result.amount.toFixed(2)}
-                    </div>
+                    <div className="text-slate-500">Total Price</div>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={editableAmount}
+                      onChange={(e) => setEditableAmount(e.target.value)}
+                      placeholder="0.00"
+                      className="tabular-nums mt-0.5 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs font-semibold text-rose-400 focus:border-emerald-500 focus:outline-none"
+                    />
                   </div>
                   <div>
                     <div className="text-slate-500">AI Category</div>
@@ -261,10 +312,16 @@ export function ReceiptScannerModal({
                   </div>
                 </div>
 
+                {result.warning && (
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-200">
+                    {result.warning}
+                  </div>
+                )}
+
                 {result.items.length > 0 && (
                   <div>
                     <div className="mb-1 text-[11px] font-medium text-slate-400">Line Items</div>
-                    <div className="max-h-28 space-y-1 overflow-y-auto rounded-lg bg-slate-900/80 p-2 text-[11px]">
+                    <div className="max-h-24 space-y-1 overflow-y-auto rounded-lg bg-slate-900/80 p-2 text-[11px]">
                       {result.items.map((item, idx) => (
                         <div key={idx} className="flex justify-between text-slate-300">
                           <span className="truncate pr-2">{item.name}</span>
@@ -275,6 +332,17 @@ export function ReceiptScannerModal({
                       ))}
                     </div>
                   </div>
+                )}
+
+                {result.rawText && (
+                  <details className="text-[11px] text-slate-400">
+                    <summary className="cursor-pointer hover:text-slate-200">
+                      View Transcribed OCR Text
+                    </summary>
+                    <pre className="mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap rounded-lg bg-slate-900/80 p-2 font-mono text-[10px] text-slate-300">
+                      {result.rawText}
+                    </pre>
+                  </details>
                 )}
 
                 <div className="text-[10px] text-slate-500">Model: {result.llmModel}</div>

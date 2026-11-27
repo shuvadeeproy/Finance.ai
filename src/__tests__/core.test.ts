@@ -3,8 +3,15 @@ import assert from "node:assert/strict";
 import { encryptSecret, decryptSecret, safeCompare } from "../lib/crypto";
 import { inferCategoryFromText } from "../lib/categories";
 import { getOrSetUserCache, invalidateUserCache, userCacheTag } from "../lib/cache";
-import { extractReceiptWithOcrAndGroq } from "../lib/ai";
+import { coercePriceNumber, extractReceiptWithOcrAndGroq } from "../lib/ai";
 import { runBudgetAlertsJob, runRecurringTransactionsJob } from "../lib/cron-jobs";
+
+test("Price coercion handles currency symbols and formatted strings", () => {
+  assert.equal(coercePriceNumber("$1,249.50"), 1249.5);
+  assert.equal(coercePriceNumber("₹845.00"), 845);
+  assert.equal(coercePriceNumber("Rs. 320.75"), 320.75);
+  assert.equal(coercePriceNumber(null), 0);
+});
 
 test("AES-256-GCM encryption roundtrip preserves Plaid access tokens", () => {
   const token = "access-sandbox-8f2c1b0a-4d3e-9a12";

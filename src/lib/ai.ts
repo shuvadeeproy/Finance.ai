@@ -5,21 +5,71 @@ import type { BudgetDTO, ReceiptExtractionResult, TransactionDTO } from "./types
 
 const ALLOWED_CATEGORY_NAMES = FINANCE_CATEGORIES.map((c) => c.name);
 
+export function coercePriceNumber(val: unknown): number {
+  if (typeof val === "number") {
+    return Number.isFinite(val) && val >= 0 ? Number(val.toFixed(2)) : 0;
+  }
+  if (typeof val === "string") {
+    const noCommas = val.replace(/,/g, "");
+    const match = noCommas.match(/\d+(?:\.\d+)?/);
+    if (!match) return 0;
+    const parsed = parseFloat(match[0]);
+    return Number.isFinite(parsed) && parsed >= 0 ? Number(parsed.toFixed(2)) : 0;
+  }
+  return 0;
+}
+
+const CoercedPrice = z.preprocess((val) => coercePriceNumber(val), z.number().nonnegative());
+
 const ReceiptSchema = z.object({
-  merchantName: z.string().min(1).default("Unknown Merchant"),
-  amount: z.number().nonnegative().default(0),
-  date: z.string().default(() => new Date().toISOString().slice(0, 10)),
-  category: z.string().default("Other"),
-  description: z.string().default("Scanned receipt expense"),
+  merchantName: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => (v && v.trim() ? v.trim() : "Unknown Merchant")),
+  amount: CoercedPrice.default(0),
+  date: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => {
+      if (v) {
+        const dt = new Date(v);
+        if (!Number.isNaN(dt.getTime())) return dt.toISOString().slice(0, 10);
+      }
+      return new Date().toISOString().slice(0, 10);
+    }),
+  category: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => (v && v.trim() ? v.trim() : "Other")),
+  description: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => (v && v.trim() ? v.trim() : "Scanned receipt expense")),
   items: z
     .array(
       z.object({
-        name: z.string(),
-        price: z.number().nonnegative(),
+        name: z.string().default("Item"),
+        price: CoercedPrice.default(0),
       })
     )
-    .default([]),
-  confidence: z.number().min(0).max(1).default(0.85),
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  confidence: z
+    .preprocess((val) => {
+      if (typeof val === "number" && Number.isFinite(val)) return Math.min(1, Math.max(0, val));
+      if (typeof val === "string") {
+        const n = parseFloat(val);
+        if (Number.isFinite(n)) return Math.min(1, Math.max(0, n > 1 ? n / 100 : n));
+      }
+      return 0.85;
+    }, z.number().min(0).max(1))
+    .default(0.85),
+  rawText: z.string().nullable().optional(),
 });
 
 const InsightsSchema = z.object({
@@ -56,11 +106,13 @@ function getTextModel(): string {
   return process.env.GROQ_TEXT_MODEL?.trim() || "llama-3.3-70b-versatile";
 }
 
-function getVisionModel(): string {
-  return (
-    process.env.GROQ_VISION_MODEL?.trim() ||
-    "meta-llama/llama-4-scout-17b-16e-instruct"
-  );
+function getVisionModels(): string[] {
+  const configured = process.env.GROQ_VISION_MODEL?.trim();
+  const defaults = [
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+  ];
+  return configured ? [configured, ...defaults.filter((m) => m !== configured)] : defaults;
 }
 
 function normalizeCategory(raw: string): string {
@@ -70,7 +122,25 @@ function normalizeCategory(raw: string): string {
   return match || inferCategoryFromText(raw, "EXPENSE");
 }
 
-function deterministicParseReceipt(rawText: string): z.infer<typeof ReceiptSchema> {
+function extractJsonObjectFromText(content: string): Record<string, unknown> {
+  const trimmed = content.trim();
+  try {
+    return JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced) {
+      return JSON.parse(fenced[1].trim()) as Record<string, unknown>;
+    }
+    const firstBrace = trimmed.indexOf("{");
+    const lastBrace = trimmed.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>;
+    }
+    throw new Error("Model response did not contain valid JSON");
+  }
+}
+
+export function deterministicParseReceipt(rawText: string): z.infer<typeof ReceiptSchema> {
   const lines = rawText
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -79,18 +149,21 @@ function deterministicParseReceipt(rawText: string): z.infer<typeof ReceiptSchem
   const merchantName = lines[0]?.slice(0, 50) || "Local Merchant";
 
   const totalRegex =
-    /(?:total|amount\s*due|balance\s*due|grand\s*total|subtotal)[^\d$]*\$?\s*(\d+(?:[.,]\d{2})?)/i;
+    /(?:grand\s*total|net\s*(?:amount|payable)|amount\s*due|balance\s*due|total\s*payable|total\s*due|total)[^\d$₹€£Rs]*[$₹€£]?\s*(?:Rs\.?\s*)?([\d,]+(?:\.\d{1,2})?)/i;
   const totalMatch = rawText.match(totalRegex);
-  const allAmounts = Array.from(rawText.matchAll(/\$?\s*(\d+\.\d{2})/g)).map((m) =>
-    parseFloat(m[1])
-  );
+  const allAmounts = Array.from(
+    rawText.matchAll(/(?:[$₹€£]|Rs\.?)\s*([\d,]+(?:\.\d{1,2})?)|(\d[\d,]*\.\d{2})/gi)
+  )
+    .map((m) => parseFloat((m[1] || m[2] || "0").replace(/,/g, "")))
+    .filter((n) => Number.isFinite(n) && n > 0);
+
   const amount = totalMatch
-    ? parseFloat(totalMatch[1].replace(",", "."))
+    ? parseFloat(totalMatch[1].replace(/,/g, ""))
     : allAmounts.length > 0
       ? Math.max(...allAmounts)
-      : 24.5;
+      : 0;
 
-  const dateMatch = rawText.match(/(\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4})/);
+  const dateMatch = rawText.match(/(\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})/);
   let parsedDate = new Date().toISOString().slice(0, 10);
   if (dateMatch) {
     const dt = new Date(dateMatch[1]);
@@ -100,13 +173,13 @@ function deterministicParseReceipt(rawText: string): z.infer<typeof ReceiptSchem
   }
 
   const items: Array<{ name: string; price: number }> = [];
-  for (const line of lines.slice(1, 12)) {
-    if (/total|tax|subtotal|change|visa|mastercard/i.test(line)) continue;
-    const itemMatch = line.match(/^(.+?)\s+\$?(\d+\.\d{2})$/);
+  for (const line of lines.slice(1, 20)) {
+    if (/subtotal|total|tax|gst|cgst|sgst|discount|change|visa|mastercard|upi/i.test(line)) continue;
+    const itemMatch = line.match(/^(.+?)\s+(?:[$₹€£]|Rs\.?)?\s*([\d,]+\.\d{2})$/i);
     if (itemMatch) {
       items.push({
         name: itemMatch[1].trim().slice(0, 40),
-        price: parseFloat(itemMatch[2]),
+        price: parseFloat(itemMatch[2].replace(/,/g, "")),
       });
     }
   }
@@ -120,7 +193,8 @@ function deterministicParseReceipt(rawText: string): z.infer<typeof ReceiptSchem
     category,
     description: `${merchantName} receipt (${items.length || 1} item${items.length === 1 ? "" : "s"})`,
     items,
-    confidence: 0.78,
+    confidence: amount > 0 ? 0.78 : 0.3,
+    rawText,
   };
 }
 
@@ -149,6 +223,7 @@ export async function extractReceiptWithOcrAndGroq(input: {
 
   let rawText = input.rawText?.trim() || "";
   let ocrEngine = input.rawText ? "TEXT_INPUT" : "TESSERACT_OCR";
+  let visionErrorNote = "";
 
   // Step 1: If Groq Vision is configured and an image is supplied, try multimodal extraction directly
   if (groq && input.imageBase64 && !rawText) {
@@ -156,45 +231,86 @@ export async function extractReceiptWithOcrAndGroq(input: {
       ? input.imageBase64
       : `data:image/jpeg;base64,${input.imageBase64}`;
 
-    try {
-      const visionModel = getVisionModel();
-      const completion = await groq.chat.completions.create({
-        model: visionModel,
-        temperature: 0.1,
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content: `You are a receipt OCR and financial categorization engine. Extract JSON with keys:
-merchantName (string), amount (number), date (YYYY-MM-DD), category (one of: ${ALLOWED_CATEGORY_NAMES.join(", ")}), description (string), items (array of {name, price}), confidence (0..1), rawText (transcribed receipt text).`,
-          },
-          {
-            role: "user",
-            content: [
+    for (const visionModel of getVisionModels()) {
+      for (const useJsonMode of [true, false]) {
+        try {
+          const completion = await groq.chat.completions.create({
+            model: visionModel,
+            temperature: 0.1,
+            ...(useJsonMode ? { response_format: { type: "json_object" as const } } : {}),
+            messages: [
               {
-                type: "text",
-                text: "Extract the receipt fields and transcribe the receipt text accurately.",
+                role: "system",
+                content: `You are a high-accuracy bill and receipt OCR engine. First transcribe ALL text on the bill into rawText, then extract structured JSON with these exact keys:
+- rawText: string (full transcribed receipt text)
+- merchantName: string
+- amount: number (the FINAL grand total / net payable / amount paid after taxes & discounts, as a plain number with no currency symbol, e.g. 42.50)
+- date: string (YYYY-MM-DD)
+- category: string (exactly one of: ${ALLOWED_CATEGORY_NAMES.join(", ")})
+- description: string (short 3-6 word summary)
+- items: array of { name: string, price: number }
+- confidence: number (0 to 1)
+Return ONLY valid JSON.`,
               },
-              { type: "image_url", image_url: { url: dataUrl } },
+              {
+                role: "user",
+                content: [
+                  {
+                    type: "text",
+                    text: "Read this bill/receipt image carefully and return the JSON object. Make sure `amount` captures the final total payable price.",
+                  },
+                  { type: "image_url", image_url: { url: dataUrl } },
+                ],
+              },
             ],
-          },
-        ],
-      });
+          });
 
-      const content = completion.choices[0]?.message?.content || "{}";
-      const parsedJson = JSON.parse(content);
-      const validated = ReceiptSchema.parse(parsedJson);
-      return {
-        ...validated,
-        category: normalizeCategory(validated.category),
-        rawText: typeof parsedJson.rawText === "string" ? parsedJson.rawText : "Transcribed via Groq Vision",
-        ocrEngine: "GROQ_VISION",
-        llmModel: visionModel,
-        latencyMs: Math.round(performance.now() - started),
-      };
-    } catch {
-      // Fall back to Tesseract OCR + Groq Llama 3 text model
+          const content = completion.choices[0]?.message?.content || "{}";
+          const parsedJson = extractJsonObjectFromText(content);
+          const validated = ReceiptSchema.parse(parsedJson);
+          const transcribed = validated.rawText?.trim() || "Transcribed via Groq Vision";
+
+          // Recover total if vision returned 0 despite transcribing prices or line items
+          let finalAmount = validated.amount;
+          if (finalAmount <= 0 && validated.items.length > 0) {
+            finalAmount = Number(
+              validated.items.reduce((sum, i) => sum + i.price, 0).toFixed(2)
+            );
+          }
+          if (finalAmount <= 0 && transcribed.length > 10) {
+            const recovered = deterministicParseReceipt(transcribed);
+            if (recovered.amount > 0) {
+              finalAmount = recovered.amount;
+            }
+          }
+
+          return {
+            merchantName: validated.merchantName,
+            amount: finalAmount,
+            date: validated.date,
+            category: normalizeCategory(validated.category),
+            description: validated.description,
+            items: validated.items,
+            confidence: finalAmount > 0 ? validated.confidence : Math.min(validated.confidence, 0.4),
+            rawText: transcribed,
+            ocrEngine: "GROQ_VISION",
+            llmModel: visionModel,
+            latencyMs: Math.round(performance.now() - started),
+            ...(finalAmount <= 0
+              ? {
+                  warning:
+                    "Groq Vision transcribed the receipt, but no final total price could be identified cleanly. Please review the transcribed text or enter the amount manually.",
+                }
+              : {}),
+          };
+        } catch (err) {
+          visionErrorNote = err instanceof Error ? err.message : "Groq Vision call failed";
+          console.warn(`[Groq Vision ${visionModel} jsonMode=${useJsonMode}] failed:`, visionErrorNote);
+        }
+      }
     }
+  } else if (!groq && input.imageBase64 && !rawText) {
+    visionErrorNote = "GROQ_API_KEY is not configured in environment variables.";
   }
 
   // Step 2: Run local Tesseract.js OCR if image provided and rawText is still empty
@@ -202,14 +318,30 @@ merchantName (string), amount (number), date (YYYY-MM-DD), category (one of: ${A
     try {
       rawText = (await runTesseractOcr(input.imageBase64)).trim();
       ocrEngine = "TESSERACT_OCR";
-    } catch {
+    } catch (err) {
+      const tessErr = err instanceof Error ? err.message : "Tesseract OCR failed";
+      console.warn("[Tesseract OCR] failed:", tessErr);
       rawText = "";
     }
   }
 
   if (!rawText) {
-    rawText = `Receipt file: ${input.fileName}\nSubtotal $24.00\nTotal $24.00`;
-    ocrEngine = "FILENAME_FALLBACK";
+    return {
+      merchantName: input.fileName.replace(/\.[^.]+$/, "") || "Unreadable Receipt",
+      amount: 0,
+      date: new Date().toISOString().slice(0, 10),
+      category: "Other",
+      description: `Could not extract text from ${input.fileName}`,
+      items: [],
+      confidence: 0,
+      rawText: "",
+      ocrEngine: "OCR_FAILED",
+      llmModel: "none",
+      latencyMs: Math.round(performance.now() - started),
+      warning:
+        visionErrorNote ||
+        "Could not read text from this image. Ensure GROQ_API_KEY is set and upload a clear JPG/PNG under 4MB.",
+    };
   }
 
   // Step 3: Structure & categorize OCR text with Groq Llama 3
@@ -224,7 +356,7 @@ merchantName (string), amount (number), date (YYYY-MM-DD), category (one of: ${A
           {
             role: "system",
             content: `You parse noisy receipt OCR text into strict JSON with keys:
-merchantName (string), amount (number), date (YYYY-MM-DD), category (exactly one of: ${ALLOWED_CATEGORY_NAMES.join(", ")}), description (short summary), items (array of {name: string, price: number}), confidence (0..1).`,
+merchantName (string), amount (number - final total payable without currency symbols), date (YYYY-MM-DD), category (exactly one of: ${ALLOWED_CATEGORY_NAMES.join(", ")}), description (short summary), items (array of {name: string, price: number}), confidence (0..1).`,
           },
           {
             role: "user",
@@ -234,27 +366,45 @@ merchantName (string), amount (number), date (YYYY-MM-DD), category (exactly one
       });
 
       const content = completion.choices[0]?.message?.content || "{}";
-      const validated = ReceiptSchema.parse(JSON.parse(content));
+      const validated = ReceiptSchema.parse(extractJsonObjectFromText(content));
+      let finalAmount = validated.amount;
+      if (finalAmount <= 0) {
+        finalAmount = deterministicParseReceipt(rawText).amount;
+      }
+
       return {
-        ...validated,
+        merchantName: validated.merchantName,
+        amount: finalAmount,
+        date: validated.date,
         category: normalizeCategory(validated.category),
+        description: validated.description,
+        items: validated.items,
+        confidence: validated.confidence,
         rawText,
         ocrEngine,
         llmModel: textModel,
         latencyMs: Math.round(performance.now() - started),
+        ...(visionErrorNote ? { warning: `Groq Vision fallback (${visionErrorNote})` } : {}),
       };
-    } catch {
-      // Fall through to deterministic parser if Groq API fails
+    } catch (err) {
+      console.warn("[Groq Text Model] failed:", err instanceof Error ? err.message : err);
     }
   }
 
   const fallback = deterministicParseReceipt(rawText);
   return {
-    ...fallback,
+    merchantName: fallback.merchantName,
+    amount: fallback.amount,
+    date: fallback.date,
+    category: fallback.category,
+    description: fallback.description,
+    items: fallback.items,
+    confidence: fallback.confidence,
     rawText,
     ocrEngine,
     llmModel: "deterministic-parser-fallback",
     latencyMs: Math.round(performance.now() - started),
+    ...(visionErrorNote ? { warning: visionErrorNote } : {}),
   };
 }
 

@@ -70,6 +70,7 @@ export interface ReceiptExtractionResult {
   ocrEngine: string;
   llmModel: string;
   latencyMs: number;
+  warning?: string;
 }
 
 export interface AiInsightDTO {
