@@ -1,0 +1,174 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String         @id @default(cuid())
+  email        String         @unique
+  name         String
+  passwordHash String
+  isDemo       Boolean        @default(false)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  plaidItems    PlaidItem[]
+  accounts      Account[]
+  transactions  Transaction[]
+  budget        Budget?
+  receiptScans  ReceiptScan[]
+  aiInsights    AiInsight[]
+  notifications Notification[]
+}
+
+model PlaidItem {
+  id                   String    @id @default(cuid())
+  userId               String
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  itemId               String    @unique
+  accessTokenEncrypted String
+  institutionId        String?
+  institutionName      String
+  cursor               String?
+  status               String    @default("ACTIVE")
+  lastSyncedAt         DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  accounts Account[]
+
+  @@index([userId])
+}
+
+model Account {
+  id               String     @id @default(cuid())
+  userId           String
+  user             User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plaidItemId      String?
+  plaidItem        PlaidItem? @relation(fields: [plaidItemId], references: [id], onDelete: SetNull)
+  plaidAccountId   String?    @unique
+  name             String
+  officialName     String?
+  mask             String?
+  type             String     @default("CHECKING")
+  subtype          String?
+  currentBalance   Float      @default(0)
+  availableBalance Float?
+  currency         String     @default("USD")
+  isDefault        Boolean    @default(false)
+  color            String     @default("#10b981")
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  transactions Transaction[]
+
+  @@index([userId, isDefault])
+}
+
+model Transaction {
+  id                 String    @id @default(cuid())
+  userId             String
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accountId          String
+  account            Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  plaidTransactionId String?   @unique
+  amount             Float
+  type               String    @default("EXPENSE")
+  category           String
+  merchantName       String?
+  description        String
+  date               DateTime
+  pending            Boolean   @default(false)
+  isRecurring        Boolean   @default(false)
+  recurringInterval  String?
+  nextRecurringDate  DateTime?
+  lastProcessedDate  DateTime?
+  receiptUrl         String?
+  aiCategorized      Boolean   @default(false)
+  aiConfidence       Float?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  receiptScans ReceiptScan[]
+
+  @@index([userId, accountId, date])
+  @@index([isRecurring, nextRecurringDate])
+  @@index([userId, category])
+}
+
+model Budget {
+  id              String    @id @default(cuid())
+  userId          String    @unique
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  amount          Float
+  alertThreshold  Float     @default(0.8)
+  lastAlertSentAt DateTime?
+  lastAlertLevel  String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}
+
+model ReceiptScan {
+  id            String       @id @default(cuid())
+  userId        String
+  user          User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactionId String?
+  transaction   Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+  fileName      String
+  rawOcrText    String
+  extractedJson Json
+  ocrEngine     String
+  llmModel      String
+  confidence    Float
+  latencyMs     Int
+  createdAt     DateTime     @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model AiInsight {
+  id              String   @id @default(cuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accountId       String?
+  period          String
+  summary         String
+  highlights      Json
+  anomalies       Json
+  recommendations Json
+  modelUsed       String
+  latencyMs       Int
+  createdAt       DateTime @default(now())
+
+  @@index([userId, period])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  title     String
+  message   String
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId, read, createdAt])
+}
+
+model CronExecutionLog {
+  id             String   @id @default(cuid())
+  jobName        String
+  status         String
+  processedCount Int      @default(0)
+  details        Json?
+  durationMs     Int
+  startedAt      DateTime @default(now())
+  completedAt    DateTime @default(now())
+
+  @@index([jobName, startedAt])
+}

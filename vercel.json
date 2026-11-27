@@ -1,0 +1,20 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/recurring-transactions",
+      "schedule": "0 0 * * *"
+    },
+    {
+      "path": "/api/cron/plaid-sync",
+      "schedule": "0 */4 * * *"
+    },
+    {
+      "path": "/api/cron/budget-alerts",
+      "schedule": "0 */6 * * *"
+    },
+    {
+      "path": "/api/cron/monthly-insights",
+      "schedule": "0 1 1 * *"
+    }
+  ]
+}
