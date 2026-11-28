@@ -6,11 +6,11 @@
     },
     {
       "path": "/api/cron/plaid-sync",
-      "schedule": "0 */4 * * *"
+      "schedule": "0 2 * * *"
     },
     {
       "path": "/api/cron/budget-alerts",
-      "schedule": "0 */6 * * *"
+      "schedule": "0 6 * * *"
     },
     {
       "path": "/api/cron/monthly-insights",

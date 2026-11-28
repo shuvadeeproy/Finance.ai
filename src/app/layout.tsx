@@ -4,7 +4,13 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Welth — AI Personal Finance Platform",
   description:
-    "Full-stack AI finance platform powered by Next.js, Prisma, PostgreSQL, Plaid, Groq Llama 3, OCR, per-user Edge caching, and serverless cron workflows.",
+    "An AI-powered financial management platform that helps you track, analyze, and optimize your spending with real-time insights, automated budgeting, and smart receipt scanning.",
+  openGraph: {
+    title: "Welth — AI Personal Finance Platform",
+    description:
+      "Track, analyze, and optimize your spending with AI-powered insights and automated budgeting.",
+    type: "website",
+  },
 };
 
 export default function RootLayout({
@@ -14,7 +20,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className="dark">
-      <body className="min-h-screen bg-[#070b14] text-slate-100 antialiased">{children}</body>
+      <body className="min-h-screen bg-[#09090b] text-zinc-100 antialiased">
+        {children}
+      </body>
     </html>
   );
 }
