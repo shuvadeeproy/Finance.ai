@@ -103,14 +103,14 @@ function getGroqClient(): Groq | null {
 }
 
 function getTextModel(): string {
-  return process.env.GROQ_TEXT_MODEL?.trim() || "llama-3.3-70b-versatile";
+  return process.env.GROQ_TEXT_MODEL?.trim() || "openai/gpt-oss-120b";
 }
 
 function getVisionModels(): string[] {
   const configured = process.env.GROQ_VISION_MODEL?.trim();
   const defaults = [
+    "qwen/qwen3.8-27b",
     "meta-llama/llama-4-scout-17b-16e-instruct",
-    "meta-llama/llama-4-maverick-17b-128e-instruct",
   ];
   return configured ? [configured, ...defaults.filter((m) => m !== configured)] : defaults;
 }
