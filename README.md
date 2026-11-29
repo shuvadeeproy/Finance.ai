@@ -134,6 +134,21 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000) → Click **Launch Instant Demo Workspace** or create an account.
 
+## 📦 Deployment
+
+### Vercel
+
+1. Push the latest commit to your GitHub repository.
+2. In Vercel, import the repo (or link existing project) and enable **Automatic Deployments**.
+3. Add the required environment variables (see **Quick Start** for names):
+   - `GROQ_API_KEY`
+   - `GROQ_TEXT_MODEL` (default: `openai/gpt-oss-120b`)
+   - `GROQ_VISION_MODEL` (default: `qwen/qwen3.8-27b`)
+   - `DATABASE_URL`, `JWT_SECRET`, `ENCRYPTION_KEY`, `CRON_SECRET`, etc.
+4. Click **Redeploy** on the latest deployment (Deployments → ⋯ → Redeploy) to apply changes.
+
+> **⚠️ Security tip:** Never commit your `.env` file. Keep API keys only in Vercel’s env‑var UI or a secret manager.
+
 ---
 
 ## 🧪 Testing
