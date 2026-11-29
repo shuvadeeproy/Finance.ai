@@ -9,6 +9,8 @@
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)
 ![Vercel](https://img.shields.io/badge/Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)
 
+*Built with [GitHub Copilot](https://github.com/features/copilot) 🤖*
+
 **An AI-powered financial management platform that helps you track, analyze, and optimize your spending with real-time insights, automated budgeting, and smart receipt scanning.**
 
 [Live Demo](#live-demo) • [Features](#-features) • [Tech Stack](#-tech-stack) • [Quick Start](#-quick-start) • [Deployment](#-deployment)
